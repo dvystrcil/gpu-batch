@@ -1,0 +1,121 @@
+# Job TEMPLATE for ONE read-only FreeCAD script (homelab#2012): headless
+# freecadcmd, or the GUI under xvfb-run, from a vt350 commit pinned by the
+# submitter. Never scheduled. Same pattern and bounds as freecad-sweep.yaml
+# (node, toleration, guard off, deadlines, security context, volumes), except:
+#
+#   - a SMALL default request: cpu 4, memory request = limit = 8Gi.
+#     bin/gpu-batch-submit.py freecad sets each Job's memory (--memory, request
+#     and limit both) and cpu (--cpu) from what that script needs. The number
+#     that limits parallel runs on max-01 is the memory request: with ~53Gi
+#     free (2026-12-04, 57% of ~125Gi allocatable requested) 6 runs fit at
+#     8Gi, 2 at freecad-sweep's 26Gi. Request = limit, so a run that needs
+#     more is OOM-killed at the number it asked for, and the runner reports
+#     the SIGKILL as a probable OOM, never as a generic failure.
+#   - read-only scripts only: inputs are copies, writes go to the job's out/
+#     (homelab#1961 AC9). Model-writing lite-N passes stay on the laptop.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: freecad-run
+  namespace: gpu-batch
+  labels:
+    app.kubernetes.io/name: gpu-batch
+    app.kubernetes.io/component: freecad-run
+    gpu-batch.homelab/template: "true"
+spec:
+  suspend: true
+  # Feb 31 never comes. Belt and braces with suspend: true.
+  schedule: "0 0 31 2 *"
+  jobTemplate:
+    metadata:
+      labels:
+        app.kubernetes.io/name: gpu-batch
+        app.kubernetes.io/component: freecad-run
+    spec:
+      backoffLimit: 0
+      # Run limit 3600 (pod, below) + 7200 wait bound in Pending (gpu-batch#52).
+      activeDeadlineSeconds: 10800
+      ttlSecondsAfterFinished: 86400
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: gpu-batch
+            app.kubernetes.io/component: freecad-run
+            # Off the ambient mesh like blender-render: same runner, and the
+            # guard's printer probe (if it ever runs) needs the real
+            # unreachable error, not a ztunnel reset.
+            istio.io/dataplane-mode: none
+        spec:
+          restartPolicy: Never
+          # The run limit. The kubelet counts it from the pod's startTime, so
+          # time spent Pending does not use it up (gpu-batch#52).
+          activeDeadlineSeconds: 3600
+          serviceAccountName: gpu-batch-runner
+          nodeSelector:
+            kubernetes.io/hostname: k8s-node-max-01
+          tolerations:
+            - key: ollama
+              operator: Equal
+              value: "yes"
+              effect: NoSchedule
+          imagePullSecrets:
+            - name: gpu-batch-harbor-pull
+          securityContext:
+            runAsUser: 1000
+            runAsGroup: 1000
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: run
+              image: harbor.sirddail.net/ai/gpu-batch-freecad
+              # The submitter replaces this with /work/<job-id>/spec.json.
+              args: ["/work/TEMPLATE/spec.json"]
+              env:
+                - name: GPU_BATCH_PRINT_GUARD
+                  value: "off"
+                # Kept so that, if a GPU were ever visible and the guard ran
+                # anyway, it probes the right printer instead of failing.
+                - name: MOONRAKER_URL
+                  value: http://192.168.86.243
+                - name: OBICO_PRINTER_NAME
+                  value: Neptune
+                - name: OBICO_PG_SECRET
+                  value: obico/obico-postgres-gpubatch
+                - name: GPU_BATCH_NOTIFY_URL
+                  value: http://n8n.n8n-workflow.svc.cluster.local/webhook/gpu-batch-complete
+                - name: GPU_BATCH_DEADLINE_S
+                  value: "3600"
+                # What status.json reports as "image". A pod cannot read its
+                # own image (no Downward API fieldRef), and n8n copies this
+                # template as-is, so overlays/ replacements copy the tagged
+                # image here (gpu-batch#16). This value never ships.
+                - name: GPU_BATCH_IMAGE
+                  value: set-by-overlays-replacements
+                - name: NODE_NAME
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: spec.nodeName
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: ["ALL"]
+              resources:
+                requests:
+                  cpu: "4"
+                  memory: 8Gi
+                limits:
+                  memory: 8Gi
+              volumeMounts:
+                - name: work
+                  mountPath: /work
+                # FreeCAD writes its user config and temp files under $HOME and /tmp.
+                - name: scratch
+                  mountPath: /tmp
+          volumes:
+            - name: work
+              persistentVolumeClaim:
+                claimName: gpu-batch-work
+            - name: scratch
+              emptyDir:
+                sizeLimit: 4Gi

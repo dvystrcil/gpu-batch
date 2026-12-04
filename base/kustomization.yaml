@@ -8,5 +8,6 @@ resources:
   - work-volume.yaml
   - blender-render.yaml
   - freecad-sweep.yaml
+  - freecad-run.yaml
   - n8n-batch-trigger-rbac.yaml
   - watchdog-rbac.yaml
