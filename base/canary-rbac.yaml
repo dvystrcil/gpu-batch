@@ -1,0 +1,59 @@
+# What the FreeCAD lane canary may do in this namespace (homelab#2012).
+#
+# The canary is a daily CronJob in this namespace, deployed from
+# dvystrcil/cluster-ops (gpu-batch-lane-canary/), running
+# `gpu-batch-submit.py canary` from homelab-bin. Each run submits two Jobs from
+# the freecad-run template (one must succeed, one must be OOM-killed), reads
+# how they ended, and reports only a failure. Its identity and grant live
+# here, in the namespace's CD repo (rbac-ownership).
+#
+# create jobs is create pods (it could mount any Secret in the namespace and
+# run as any SA). So the grant is scoped, and the cluster-scoped job guard
+# (cluster/batch-trigger-guard.yaml) holds this SA's Jobs to: gpu-batch-*
+# images only, serviceAccountName gpu-batch-runner, no host access, no
+# privilege, a deadline and TTL, the freecad-run template, and a memory limit
+# of at most 2Gi per container.
+#   - get cronjob freecad-run   the template, and only that one
+#   - create, get, list jobs    submit, then read how they ended
+#   - get, list pods            the pod's container status (OOMKilled)
+#   - list events               the scheduler's message, if never scheduled
+# No delete or patch: the Jobs' TTL (1 day) cleans them up.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: gpu-batch-canary
+  namespace: gpu-batch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: gpu-batch-canary
+  namespace: gpu-batch
+rules:
+  - apiGroups: ["batch"]
+    resources: ["cronjobs"]
+    resourceNames: ["freecad-run"]
+    verbs: ["get"]
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "get", "list"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: gpu-batch-canary
+  namespace: gpu-batch
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: gpu-batch-canary
+subjects:
+  - kind: ServiceAccount
+    name: gpu-batch-canary
+    namespace: gpu-batch

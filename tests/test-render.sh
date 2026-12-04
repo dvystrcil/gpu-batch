@@ -148,10 +148,31 @@ wsub=$(sed -n '/^subjects:/,$p' <<<"$(kname RoleBinding gpu-batch-watchdog)" | t
   || fail "RoleBinding gpu-batch-watchdog must bind the SA gpu-batch/gpu-batch-watchdog"
 [ -n "$(kname ServiceAccount gpu-batch-watchdog)" ] || fail "ServiceAccount gpu-batch-watchdog missing"
 
+# The lane canary (homelab#2012): a daily CronJob, deployed from cluster-ops,
+# that submits two freecad-run Jobs and reads how they ended. Exactly this.
+crole=$(kname Role gpu-batch-canary)
+[ -n "$crole" ] || fail "Role gpu-batch-canary missing (base/canary-rbac.yaml)"
+crules=$(sed -n '/^rules:/,$p' <<<"$crole" | tr -d ' \n')
+cwant='rules:-apiGroups:-batchresourceNames:-freecad-runresources:-cronjobsverbs:-get-apiGroups:-batchresources:-jobsverbs:-create-get-list-apiGroups:-""resources:-podsverbs:-get-list-apiGroups:-""resources:-eventsverbs:-list'
+[ "$crules" = "$cwant" ] || fail "gpu-batch-canary Role must be exactly: get cronjob freecad-run; create,get,list jobs; get,list pods; list events; no delete (got: $crules)"
+csub=$(sed -n '/^subjects:/,$p' <<<"$(kname RoleBinding gpu-batch-canary)" | tr -d ' \n')
+[ "$csub" = "subjects:-kind:ServiceAccountname:gpu-batch-canarynamespace:gpu-batch" ] \
+  || fail "RoleBinding gpu-batch-canary must bind the SA gpu-batch/gpu-batch-canary"
+[ -n "$(kname ServiceAccount gpu-batch-canary)" ] || fail "ServiceAccount gpu-batch-canary missing"
+
 vap=$(kdoc ValidatingAdmissionPolicy)
 grep -q 'failurePolicy: Fail' <<<"$vap" || fail "the job guard is a safety gate: failurePolicy must be Fail"
-grep -q "request.userInfo.username == 'system:serviceaccount:n8n-workflow:n8n-batch-trigger'" <<<"$vap" \
-  || fail "the job guard must match the n8n-batch-trigger SA"
+# kustomize reflows long expressions: match on the policy with whitespace collapsed.
+vap1=$(tr '\n' ' ' <<<"$vap" | tr -s ' ')
+grep -q "request.userInfo.username in \['system:serviceaccount:n8n-workflow:n8n-batch-trigger', 'system:serviceaccount:gpu-batch:gpu-batch-canary'\]" <<<"$vap1" \
+  || fail "the job guard must match exactly the n8n-batch-trigger and gpu-batch-canary SAs"
+# The canary's own bounds (homelab#2012): freecad-run Jobs only, each container
+# with a memory limit of at most 2Gi, so its create-jobs grant cannot start a
+# big or arbitrary Job.
+grep -q "annotations\['gpu-batch.homelab/template'\] == 'freecad-run'" <<<"$vap1" \
+  || fail "the job guard must hold gpu-batch-canary to freecad-run Jobs"
+grep -q "quantity(c.resources.limits.memory).compareTo(quantity('2Gi')) <= 0" <<<"$vap1" \
+  || fail "the job guard must cap gpu-batch-canary Jobs at a 2Gi memory limit"
 grep -q '^  namespace:' <<<"$vap" && fail "the VAP is cluster-scoped: no metadata.namespace (keep it out of base/)"
 vapb=$(kdoc ValidatingAdmissionPolicyBinding)
 grep -q -- '- Deny' <<<"$vapb" || fail "the job guard binding must Deny, not just Warn/Audit"

@@ -11,3 +11,4 @@ resources:
   - freecad-run.yaml
   - n8n-batch-trigger-rbac.yaml
   - watchdog-rbac.yaml
+  - canary-rbac.yaml
