@@ -1,5 +1,5 @@
-# Admission guard on every Job that n8n's batch trigger creates
-# (homelab#1961 AC2). Cluster-scoped; it lives here because it guards this
+# Admission guard on every Job that n8n's batch trigger or the lane canary
+# creates (homelab#1961 AC2; the canary: homelab#2012). Cluster-scoped; it lives here because it guards this
 # namespace's lane (the same pattern as dvystrcil/arc-runners, whose repo
 # carries the VAPs that guard its own namespaces).
 #
@@ -11,7 +11,9 @@
 # nothing reported back to the chain that created it. This policy refuses
 # the Job itself, at create, with a message the chain can show.
 #
-# Scope: only requests whose user is the batch-trigger SA (matchConditions).
+# Scope: only requests whose user is the batch-trigger SA or the canary SA
+# (matchConditions). The canary is held tighter still: freecad-run Jobs only,
+# each container with a memory limit of at most 2Gi.
 # Cluster admins and the laptop submitter (bin/gpu-batch-submit.py) are not
 # affected. Pod Security `restricted` on the namespace still applies to
 # everyone's pods.
@@ -33,8 +35,8 @@ spec:
         operations: ["CREATE", "UPDATE"]
         resources: ["jobs"]
   matchConditions:
-    - name: is-n8n-batch-trigger
-      expression: request.userInfo.username == 'system:serviceaccount:n8n-workflow:n8n-batch-trigger'
+    - name: is-a-guarded-job-creator
+      expression: request.userInfo.username in ['system:serviceaccount:n8n-workflow:n8n-batch-trigger', 'system:serviceaccount:gpu-batch:gpu-batch-canary']
   variables:
     - name: ps
       expression: object.spec.template.spec
@@ -43,9 +45,11 @@ spec:
         variables.ps.containers +
         (has(variables.ps.initContainers) ? variables.ps.initContainers : []) +
         (has(variables.ps.ephemeralContainers) ? variables.ps.ephemeralContainers : [])
+    - name: isCanary
+      expression: request.userInfo.username == 'system:serviceaccount:gpu-batch:gpu-batch-canary'
   validations:
     - expression: request.namespace == 'gpu-batch'
-      message: "n8n-batch-trigger may create Jobs only in gpu-batch"
+      message: "this SA may create Jobs only in gpu-batch"
       reason: Forbidden
     # Our runner images only: harbor.sirddail.net/ai/gpu-batch-<tool>, with an
     # optional tag and/or digest. Anchored so a lookalike registry or a
@@ -54,7 +58,7 @@ spec:
         variables.containers.all(c,
           c.image.matches('^harbor\\.sirddail\\.net/ai/gpu-batch-[a-z0-9]+(-[a-z0-9]+)*(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[a-f0-9]{64})?$'))
       messageExpression: >-
-        'image not allowed for n8n-batch-trigger Jobs (must be harbor.sirddail.net/ai/gpu-batch-*): ' +
+        'image not allowed for guarded Jobs (must be harbor.sirddail.net/ai/gpu-batch-*): ' +
         variables.containers.map(c, c.image).join(', ')
       reason: Forbidden
     - expression: >-
@@ -65,7 +69,7 @@ spec:
     - expression: >-
         has(object.spec.ttlSecondsAfterFinished) &&
         has(object.spec.activeDeadlineSeconds) && object.spec.activeDeadlineSeconds > 0
-      message: "ttlSecondsAfterFinished and activeDeadlineSeconds must be set (n8n-batch-trigger cannot delete; TTL is the cleanup)"
+      message: "ttlSecondsAfterFinished and activeDeadlineSeconds must be set (these SAs cannot delete; TTL is the cleanup)"
       reason: Forbidden
     - expression: >-
         !(has(variables.ps.hostNetwork) && variables.ps.hostNetwork) &&
@@ -84,6 +88,21 @@ spec:
            !(has(c.securityContext.capabilities) && has(c.securityContext.capabilities.add) &&
              size(c.securityContext.capabilities.add) > 0)))
       message: "privileged containers and added capabilities are not allowed"
+      reason: Forbidden
+    # The lane canary (homelab#2012) runs only the freecad-run template, small.
+    - expression: >-
+        !variables.isCanary ||
+        (has(object.metadata.annotations) &&
+         'gpu-batch.homelab/template' in object.metadata.annotations &&
+         object.metadata.annotations['gpu-batch.homelab/template'] == 'freecad-run')
+      message: "gpu-batch-canary may create only freecad-run Jobs"
+      reason: Forbidden
+    - expression: >-
+        !variables.isCanary ||
+        variables.containers.all(c,
+          has(c.resources) && has(c.resources.limits) && 'memory' in c.resources.limits &&
+          quantity(c.resources.limits.memory).compareTo(quantity('2Gi')) <= 0)
+      message: "gpu-batch-canary Jobs need a memory limit of at most 2Gi on every container"
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1
