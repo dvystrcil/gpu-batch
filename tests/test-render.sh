@@ -13,8 +13,8 @@ cron() { awk -v n="  name: $1" 'BEGIN{RS="\n---\n"} /(^|\n)kind: CronJob\n/ && i
 # The resources.limits block of the (single) container, up to the next key at its indent.
 limits() { awk '/^ *limits:$/{f=1; i=index($0,"l"); next} f{ if (index($0,$1)<=i) exit; print }' <<<"$1"; }
 names=$(awk 'BEGIN{RS="\n---\n"} /(^|\n)kind: CronJob\n/ {if (match($0, /\n  name: [a-z0-9-]+\n/)) print substr($0, RSTART+9, RLENGTH-10)}' <<<"$out")
-[ "$(sort <<<"$names" | tr '\n' ' ')" = "blender-render freecad-sweep " ] \
-  || fail "templates must be exactly blender-render and freecad-sweep (got: $(tr '\n' ' ' <<<"$names")); add the new one's checks below"
+[ "$(sort <<<"$names" | tr '\n' ' ')" = "blender-render freecad-run freecad-sweep " ] \
+  || fail "templates must be exactly blender-render, freecad-run and freecad-sweep (got: $(tr '\n' ' ' <<<"$names")); add the new one's checks below"
 
 common() {
   local t=$1 cj; cj=$(cron "$1")
@@ -54,6 +54,7 @@ common() {
 }
 common blender-render
 common freecad-sweep
+common freecad-run
 
 # The runner records its image in status.json from GPU_BATCH_IMAGE, and a pod
 # cannot read its own image (the Downward API has no image fieldRef). n8n's
@@ -70,13 +71,14 @@ image_env() {
 }
 image_env blender-render
 image_env freecad-sweep
+image_env freecad-run
 # And it follows a tag bump (the docker-release bot edits only newTag lines):
 # replacements must run on the tag the images: transformer set, not before it.
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 cp -r base cluster overlays "$tmp"/
 sed -i 's/^  newTag: .*/  newTag: 9.9.9-render-test/' "$tmp/overlays/kustomization.yaml"
 bumped=$(kubectl kustomize "$tmp/overlays" 2>/dev/null || kustomize build "$tmp/overlays")
-for t in blender-render freecad-sweep; do
+for t in blender-render freecad-sweep freecad-run; do
   grep -A1 'name: GPU_BATCH_IMAGE$' <<<"$(out=$bumped cron "$t")" | grep -q "value: .*:9.9.9-render-test$" \
     || fail "$t: GPU_BATCH_IMAGE did not follow a newTag bump"
 done
@@ -98,6 +100,20 @@ grep -q 'nvidia.com/gpu' <<<"$f" && fail "freecad-sweep: CPU-only; a GPU would a
 grep -A1 'name: GPU_BATCH_PRINT_GUARD' <<<"$f" | grep -q 'value: "off"' || fail "freecad-sweep: GPU_BATCH_PRINT_GUARD must be \"off\" (no GPU to protect)"
 grep -A3 'requests:' <<<"$f" | grep -q 'memory: 26Gi' || fail "freecad-sweep: memory request 26Gi (homelab#2267: workers are sized to fill the limit)"
 limits "$f" | grep -q 'memory: 30Gi' || fail "freecad-sweep: memory limit 30Gi (10 sweep workers at 2800 MB; lite-35 OOMKilled at 12Gi with 10)"
+
+# FreeCAD one-off scripts (homelab#2012): same node and guard as the sweep,
+# but a SMALL default request. bin/gpu-batch-submit.py freecad sets each
+# Job's memory (--memory) and cpu (--cpu); the template's numbers are only the
+# default, so several runs fit on max-01 at once.
+r=$(cron freecad-run)
+grep -q 'kubernetes.io/hostname: k8s-node-max-01' <<<"$r" || fail "freecad-run: must pin to k8s-node-max-01, as freecad-sweep"
+grep -A3 'tolerations:' <<<"$r" | grep -q 'key: ollama' || fail "freecad-run: must tolerate max-01's ollama taint"
+grep -q 'nvidia.com/gpu' <<<"$r" && fail "freecad-run: CPU-only; a GPU would also re-enable the print guard"
+grep -A1 'name: GPU_BATCH_PRINT_GUARD' <<<"$r" | grep -q 'value: "off"' || fail "freecad-run: GPU_BATCH_PRINT_GUARD must be \"off\" (no GPU to protect)"
+grep -q 'image: harbor.sirddail.net/ai/gpu-batch-freecad:' <<<"$r" || fail "freecad-run: image must be gpu-batch-freecad"
+grep -A3 'requests:' <<<"$r" | grep -q 'memory: 8Gi' || fail "freecad-run: default memory request 8Gi (homelab#2012: small, so 3+ fit on max-01)"
+limits "$r" | grep -q 'memory: 8Gi' || fail "freecad-run: default memory limit 8Gi = the request (the submitter sets both from --memory)"
+grep -A3 'requests:' <<<"$r" | grep -q 'cpu: "4"' || fail "freecad-run: default cpu request 4"
 
 # The work volume is the share the laptop mounts.
 pv=$(doc PersistentVolume)
