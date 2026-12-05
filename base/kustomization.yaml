@@ -9,6 +9,7 @@ resources:
   - blender-render.yaml
   - freecad-sweep.yaml
   - freecad-run.yaml
+  - cad-replay.yaml
   - n8n-batch-trigger-rbac.yaml
   - watchdog-rbac.yaml
   - canary-rbac.yaml

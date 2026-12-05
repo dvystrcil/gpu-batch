@@ -1,0 +1,172 @@
+# Job TEMPLATE for ONE replayed FreeCAD part script and an Orca slice of the
+# STLs it writes (homelab#2815): model-testing's cad_replay scoring, which ran
+# on the laptop's docker, on the lane. Never scheduled. Same node, toleration,
+# guard off, deadlines and security context as freecad-run.yaml, except:
+#
+#   - TWO images in one pod. FreeCAD and OrcaSlicer are separate images, and
+#     the slice needs the STLs, so the FreeCAD runner is an init container
+#     (freecad) and the Orca runner the main one (run). Each runner reads its
+#     own spec: <job>/freecad/spec.json and <job>/spec.json.
+#   - the init container ALWAYS exits 0 (`|| true`): a script whose checks
+#     fail exits non-zero, and that is a result to score, not a reason to
+#     skip the slice. The main runner reads <job>/freecad/status.json and
+#     writes the Job's one status.json and comment. An OOM kill of the init
+#     container still fails the pod; `status`/the watchdog report it.
+#   - vt350 at the commit the submitter pins is mounted READ-ONLY at /vt350
+#     in both containers (VT350_REPO=/vt350, and slice-check.py from it). The
+#     submitter stages it once per commit on the share
+#     (cad-replay-trees/vt350-<sha>, ~130 MB) and sets the subPath to it.
+#   - bin/gpu-batch-submit.py cad-replay sets the init container's memory
+#     (--memory, request = limit, as freecad-run). The slice container's 4Gi
+#     is fixed; the pod requests the larger of the two.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: cad-replay
+  namespace: gpu-batch
+  labels:
+    app.kubernetes.io/name: gpu-batch
+    app.kubernetes.io/component: cad-replay
+    gpu-batch.homelab/template: "true"
+spec:
+  suspend: true
+  # Feb 31 never comes. Belt and braces with suspend: true.
+  schedule: "0 0 31 2 *"
+  jobTemplate:
+    metadata:
+      labels:
+        app.kubernetes.io/name: gpu-batch
+        app.kubernetes.io/component: cad-replay
+    spec:
+      backoffLimit: 0
+      # Run limit 3600 (pod, below) + 7200 wait bound in Pending (gpu-batch#52).
+      activeDeadlineSeconds: 10800
+      ttlSecondsAfterFinished: 86400
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: gpu-batch
+            app.kubernetes.io/component: cad-replay
+            istio.io/dataplane-mode: none
+        spec:
+          restartPolicy: Never
+          # The run limit for BOTH containers, from the pod's startTime.
+          activeDeadlineSeconds: 3600
+          serviceAccountName: gpu-batch-runner
+          nodeSelector:
+            kubernetes.io/hostname: k8s-node-max-01
+          tolerations:
+            - key: ollama
+              operator: Equal
+              value: "yes"
+              effect: NoSchedule
+          imagePullSecrets:
+            - name: gpu-batch-harbor-pull
+          securityContext:
+            runAsUser: 1000
+            runAsGroup: 1000
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+          initContainers:
+            - name: freecad
+              image: harbor.sirddail.net/ai/gpu-batch-freecad
+              # $0 = the spec; the submitter replaces the placeholder with
+              # /work/<job-id>/freecad/spec.json.
+              command: ["/bin/sh", "-c"]
+              args:
+                - python3 -m gpu_batch.runner "$0" || true
+                - /work/TEMPLATE/freecad/spec.json
+              env:
+                - name: GPU_BATCH_PRINT_GUARD
+                  value: "off"
+                - name: MOONRAKER_URL
+                  value: http://192.168.86.243
+                - name: OBICO_PRINTER_NAME
+                  value: Neptune
+                - name: OBICO_PG_SECRET
+                  value: obico/obico-postgres-gpubatch
+                # The FreeCAD spec has notify: null, so n8n posts nothing for
+                # it; without a URL the runner would record it as unreported.
+                - name: GPU_BATCH_NOTIFY_URL
+                  value: http://n8n.n8n-workflow.svc.cluster.local/webhook/gpu-batch-complete
+                # Under the pod's 3600, so a hung script leaves the slice
+                # runner time to report it.
+                - name: GPU_BATCH_DEADLINE_S
+                  value: "3000"
+                - name: GPU_BATCH_IMAGE
+                  value: set-by-overlays-replacements
+                - name: NODE_NAME
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: spec.nodeName
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: ["ALL"]
+              resources:
+                requests:
+                  cpu: "4"
+                  memory: 8Gi
+                limits:
+                  memory: 8Gi
+              volumeMounts:
+                - name: work
+                  mountPath: /work
+                - name: work
+                  mountPath: /vt350
+                  subPath: TEMPLATE/vt350
+                  readOnly: true
+                - name: scratch
+                  mountPath: /tmp
+          containers:
+            - name: run
+              image: harbor.sirddail.net/ai/gpu-batch-orcaslicer
+              # The submitter replaces this with /work/<job-id>/spec.json.
+              args: ["/work/TEMPLATE/spec.json"]
+              env:
+                - name: GPU_BATCH_PRINT_GUARD
+                  value: "off"
+                - name: MOONRAKER_URL
+                  value: http://192.168.86.243
+                - name: OBICO_PRINTER_NAME
+                  value: Neptune
+                - name: OBICO_PG_SECRET
+                  value: obico/obico-postgres-gpubatch
+                - name: GPU_BATCH_NOTIFY_URL
+                  value: http://n8n.n8n-workflow.svc.cluster.local/webhook/gpu-batch-complete
+                - name: GPU_BATCH_DEADLINE_S
+                  value: "3600"
+                - name: GPU_BATCH_IMAGE
+                  value: set-by-overlays-replacements
+                - name: NODE_NAME
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: spec.nodeName
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: ["ALL"]
+              resources:
+                requests:
+                  cpu: "2"
+                  memory: 4Gi
+                limits:
+                  memory: 4Gi
+              volumeMounts:
+                - name: work
+                  mountPath: /work
+                - name: work
+                  mountPath: /vt350
+                  subPath: TEMPLATE/vt350
+                  readOnly: true
+                # Orca writes its datadir and temp files under $HOME and /tmp.
+                - name: scratch
+                  mountPath: /tmp
+          volumes:
+            - name: work
+              persistentVolumeClaim:
+                claimName: gpu-batch-work
+            - name: scratch
+              emptyDir:
+                sizeLimit: 4Gi

@@ -13,9 +13,21 @@ cron() { awk -v n="  name: $1" 'BEGIN{RS="\n---\n"} /(^|\n)kind: CronJob\n/ && i
 # The resources.limits block of the (single) container, up to the next key at its indent.
 limits() { awk '/^ *limits:$/{f=1; i=index($0,"l"); next} f{ if (index($0,$1)<=i) exit; print }' <<<"$1"; }
 names=$(awk 'BEGIN{RS="\n---\n"} /(^|\n)kind: CronJob\n/ {if (match($0, /\n  name: [a-z0-9-]+\n/)) print substr($0, RSTART+9, RLENGTH-10)}' <<<"$out")
-[ "$(sort <<<"$names" | tr '\n' ' ')" = "blender-render freecad-run freecad-sweep " ] \
-  || fail "templates must be exactly blender-render, freecad-run and freecad-sweep (got: $(tr '\n' ' ' <<<"$names")); add the new one's checks below"
+[ "$(sort <<<"$names" | tr '\n' ' ')" = "blender-render cad-replay freecad-run freecad-sweep " ] \
+  || fail "templates must be exactly blender-render, cad-replay, freecad-run and freecad-sweep (got: $(tr '\n' ' ' <<<"$names")); add the new one's checks below"
 
+# Per container: cad-replay has an init container in another image, and each
+# runner must report its own (ctr prints one container's block, by name).
+ctr() { awk -v want="$2" '
+  function flush() { if (hit) printf "%s", item; item = ""; hit = 0 }
+  /^ *(containers|initContainers):$/ { flush(); sec = 1; ind = index($0, $1); next }
+  sec && /[^ ]/ {
+    col = index($0, $1)
+    if (col < ind || (col == ind && $0 !~ /^ *- /)) { flush(); sec = 0; next }
+    if (col == ind) flush()
+    if ((col == ind && $0 ~ ("^ *- name: " want "$")) || (col == ind + 2 && $0 ~ ("^ *name: " want "$"))) hit = 1
+    item = item $0 "\n"; next }
+  END { flush() }' <<<"$1"; }
 common() {
   local t=$1 cj; cj=$(cron "$1")
   [ -n "$cj" ] || fail "$t: template missing"
@@ -38,7 +50,9 @@ common() {
   [ -n "$pdl" ] || fail "$t: pod activeDeadlineSeconds required: it is the run limit, which Pending time must not use up (gpu-batch#52)"
   [ "$((dl - pdl))" = 7200 ] \
     || fail "$t: Job deadline ($dl) must be the pod's ($pdl) + 7200 s: the wait bound in Pending, 2 h (gpu-batch#52, user 2026-11-20)"
-  env_dl=$(grep -A1 'name: GPU_BATCH_DEADLINE_S' <<<"$cj" | sed -n 's/.*value: "\([0-9]*\)"/\1/p')
+  # The MAIN container's (run): its runner reports the pod's result. An init
+  # container's runner (cad-replay) must stop earlier; checked below.
+  env_dl=$(grep -A1 'name: GPU_BATCH_DEADLINE_S' <<<"$(ctr "$cj" run)" | sed -n 's/.*value: "\([0-9]*\)"/\1/p')
   [ "$pdl" = "$env_dl" ] || fail "$t: GPU_BATCH_DEADLINE_S ($env_dl) must equal the pod's activeDeadlineSeconds ($pdl): the runner reports a timeout only if it knows the real deadline"
   limits "$cj" | grep -q 'memory:' || fail "$t: memory limit required"
   limits "$cj" | grep -q 'cpu:' && fail "$t: no cpu limit (D-022)"
@@ -55,32 +69,35 @@ common() {
 common blender-render
 common freecad-sweep
 common freecad-run
+common cad-replay
 
 # The runner records its image in status.json from GPU_BATCH_IMAGE, and a pod
 # cannot read its own image (the Downward API has no image fieldRef). n8n's
 # "Create Job from CronJob" copies the jobTemplate as-is, so the value must be
 # IN the template, equal to the image Argo applies, tag included (gpu-batch#16).
 image_env() {
-  local t=$1 cj img env_img; cj=$(cron "$1")
+  local t=$1 c=${2:-run} cj img env_img; cj=$(ctr "$(cron "$1")" "${2:-run}")
   img=$(sed -n 's/^ *image: //p' <<<"$cj")
   env_img=$(grep -A1 'name: GPU_BATCH_IMAGE$' <<<"$cj" | sed -n 's/^ *value: //p' || true)
-  [ -n "$img" ] || fail "$t: no container image rendered"
-  [[ "$img" == *:* ]] || fail "$t: image $img has no tag: the overlay's images: entry did not apply"
+  [ -n "$img" ] || fail "$t/$c: no container image rendered"
+  [[ "$img" == *:* ]] || fail "$t/$c: image $img has no tag: the overlay's images: entry did not apply"
   [ "$env_img" = "$img" ] \
-    || fail "$t: GPU_BATCH_IMAGE (${env_img:-unset}) must equal the container image ($img); see overlays/ replacements"
+    || fail "$t/$c: GPU_BATCH_IMAGE (${env_img:-unset}) must equal the container image ($img); see overlays/ replacements"
 }
 image_env blender-render
 image_env freecad-sweep
 image_env freecad-run
+image_env cad-replay run
+image_env cad-replay freecad
 # And it follows a tag bump (the docker-release bot edits only newTag lines):
 # replacements must run on the tag the images: transformer set, not before it.
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 cp -r base cluster overlays "$tmp"/
 sed -i 's/^  newTag: .*/  newTag: 9.9.9-render-test/' "$tmp/overlays/kustomization.yaml"
 bumped=$(kubectl kustomize "$tmp/overlays" 2>/dev/null || kustomize build "$tmp/overlays")
-for t in blender-render freecad-sweep freecad-run; do
-  grep -A1 'name: GPU_BATCH_IMAGE$' <<<"$(out=$bumped cron "$t")" | grep -q "value: .*:9.9.9-render-test$" \
-    || fail "$t: GPU_BATCH_IMAGE did not follow a newTag bump"
+for tc in blender-render/run freecad-sweep/run freecad-run/run cad-replay/run cad-replay/freecad; do
+  grep -A1 'name: GPU_BATCH_IMAGE$' <<<"$(ctr "$(out=$bumped cron "${tc%/*}")" "${tc#*/}")" \
+    | grep -q "value: .*:9.9.9-render-test$" || fail "$tc: GPU_BATCH_IMAGE did not follow a newTag bump"
 done
 
 # Blender: the GTX 970 (homelab#1935 AC2).
@@ -114,6 +131,37 @@ grep -q 'image: harbor.sirddail.net/ai/gpu-batch-freecad:' <<<"$r" || fail "free
 grep -A3 'requests:' <<<"$r" | grep -q 'memory: 8Gi' || fail "freecad-run: default memory request 8Gi (homelab#2012: small, so 3+ fit on max-01)"
 limits "$r" | grep -q 'memory: 8Gi' || fail "freecad-run: default memory limit 8Gi = the request (the submitter sets both from --memory)"
 grep -A3 'requests:' <<<"$r" | grep -q 'cpu: "4"' || fail "freecad-run: default cpu request 4"
+
+# cad-replay (homelab#2815): one replayed FreeCAD part script, then an Orca
+# slice of the STLs it wrote, in ONE Job on max-01. FreeCAD and Orca are two
+# images, so the FreeCAD runner is an init container and the Orca runner the
+# main one. The init container must always exit 0: the main runner reads its
+# status.json and writes the Job's one result, failure included.
+c=$(cron cad-replay)
+cr=$(ctr "$c" run); ci=$(ctr "$c" freecad)
+grep -q 'kubernetes.io/hostname: k8s-node-max-01' <<<"$c" || fail "cad-replay: must pin to k8s-node-max-01, as freecad-run"
+grep -A3 'tolerations:' <<<"$c" | grep -q 'key: ollama' || fail "cad-replay: must tolerate max-01's ollama taint"
+grep -q 'nvidia.com/gpu' <<<"$c" && fail "cad-replay: CPU-only"
+grep -q 'image: harbor.sirddail.net/ai/gpu-batch-orcaslicer:' <<<"$cr" || fail "cad-replay: the main container (run) must be gpu-batch-orcaslicer"
+grep -q 'image: harbor.sirddail.net/ai/gpu-batch-freecad:' <<<"$ci" || fail "cad-replay: the init container (freecad) must be gpu-batch-freecad"
+grep -q 'initContainers:' <<<"$c" || fail "cad-replay: freecad must be an INIT container: it has to finish before the slice starts"
+tr -d '\n' <<<"$ci" | grep -q 'command:.*- /bin/sh.*- -c' || fail "cad-replay: the init container must run the runner under /bin/sh -c"
+grep -q 'gpu_batch.runner "\$0" || true' <<<"$ci" \
+  || fail "cad-replay: the init container must exit 0 whatever the FreeCAD runner says, so the main runner reports it"
+grep -q '/work/TEMPLATE/freecad/spec.json' <<<"$ci" || fail "cad-replay: the init container's spec placeholder must be /work/TEMPLATE/freecad/spec.json"
+grep -q '/work/TEMPLATE/spec.json' <<<"$cr" || fail "cad-replay: the main container's spec placeholder must be /work/TEMPLATE/spec.json"
+for x in "$cr" "$ci"; do
+  limits "$x" | grep -q 'memory:' || fail "cad-replay: every container needs a memory limit"
+  limits "$x" | grep -q 'cpu:' && fail "cad-replay: no cpu limit (D-022)"
+  grep -A1 'name: GPU_BATCH_PRINT_GUARD' <<<"$x" | grep -q 'value: "off"' || fail "cad-replay: GPU_BATCH_PRINT_GUARD must be \"off\" in both containers"
+  grep -q 'name: GPU_BATCH_NOTIFY_URL' <<<"$x" || fail "cad-replay: both runners need GPU_BATCH_NOTIFY_URL (without it the runner exits as unreported)"
+  # vt350 at the pinned commit, read-only, at /vt350: the submitter sets subPath to <job>/vt350.
+  grep -B1 -A3 'mountPath: /vt350' <<<"$x" | grep -q 'readOnly: true' || fail "cad-replay: /vt350 must be mounted read-only in both containers"
+done
+grep -A3 'requests:' <<<"$ci" | grep -q 'memory: 8Gi' || fail "cad-replay: freecad default memory 8Gi, as freecad-run (the submitter's --memory sets it)"
+pdl=$(sed -n 's/^          activeDeadlineSeconds: \([0-9]*\)$/\1/p' <<<"$c")
+idl=$(grep -A1 'name: GPU_BATCH_DEADLINE_S' <<<"$ci" | sed -n 's/.*value: "\([0-9]*\)"/\1/p')
+[ -n "$idl" ] && [ "$idl" -lt "$pdl" ] || fail "cad-replay: the freecad runner's deadline ($idl) must be under the pod's ($pdl), or the slice never gets to report"
 
 # The work volume is the share the laptop mounts.
 pv=$(doc PersistentVolume)
