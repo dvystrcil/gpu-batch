@@ -12,9 +12,10 @@
 #     skip the slice. The main runner reads <job>/freecad/status.json and
 #     writes the Job's one status.json and comment. An OOM kill of the init
 #     container still fails the pod; `status`/the watchdog report it.
-#   - vt350 at the commit the submitter pins is staged at <job>/vt350 and
-#     mounted READ-ONLY at /vt350 in both containers (VT350_REPO=/vt350, and
-#     slice-check.py from it). The submitter sets the subPath.
+#   - vt350 at the commit the submitter pins is mounted READ-ONLY at /vt350
+#     in both containers (VT350_REPO=/vt350, and slice-check.py from it). The
+#     submitter stages it once per commit on the share
+#     (cad-replay-trees/vt350-<sha>, ~130 MB) and sets the subPath to it.
 #   - bin/gpu-batch-submit.py cad-replay sets the init container's memory
 #     (--memory, request = limit, as freecad-run). The slice container's 4Gi
 #     is fixed; the pod requests the larger of the two.
