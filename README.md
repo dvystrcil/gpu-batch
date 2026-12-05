@@ -7,6 +7,7 @@ Deploy repo for the **GPU batch lane** on the GTX 970 (`homelab/role=small-model
 | `Namespace gpu-batch` | ambient mesh |
 | `PersistentVolume/PVC gpu-batch-work` | static NFS `192.168.86.176:/mnt/pool/media/gpu-batch`, the share the laptop mounts at `/mnt/nfs/media`. `soft` mount, so a scrub stall becomes a reported failure, not a silent hang |
 | `CronJob blender-render` | the **Job template**: suspended, never scheduled. `homelab/bin/gpu-batch-submit.py` creates Jobs from its `jobTemplate`. All the bounds live here |
+| `CronJob cad-replay` | Job template for one replayed FreeCAD part script and an Orca slice of its STLs, on max-01 ([homelab#2815](https://github.com/dvystrcil/homelab/issues/2815)). FreeCAD runs as the init container `freecad` (always exits 0), the slice and the Job's one result in the main container `run` (gpu-batch-orcaslicer). vt350 at a pinned commit is mounted read-only at `/vt350`. Submitted by `gpu-batch-submit.py cad-replay` |
 | `ServiceAccount gpu-batch-runner` | the only grant is `get` on one Obico Secret (in `dvystrcil/obico`) |
 | `InfisicalSecret gpu-batch-harbor-pull` | image pull |
 | `ServiceAccount/Role/RoleBinding gpu-batch-watchdog` | read-only (get/list Jobs and pods, list events) for the watchdog CronJob that `dvystrcil/cluster-ops` `gpu-batch-watchdog/` runs here: it reports never-scheduled / evicted / preempted Jobs to their notify target and never cancels anything ([gpu-batch#33](https://github.com/dvystrcil/gpu-batch/issues/33)) |

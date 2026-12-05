@@ -14,6 +14,8 @@ images:
   newTag: 0.0.42
 - name: harbor.sirddail.net/ai/gpu-batch-freecad
   newTag: 0.0.42
+- name: harbor.sirddail.net/ai/gpu-batch-orcaslicer
+  newTag: 0.0.42
 
 # GPU_BATCH_IMAGE = the container image, tag included, so status.json (and the
 # chain report) names the image that ran. It has to be in the template: n8n's
@@ -51,3 +53,23 @@ replacements:
       name: freecad-run
     fieldPaths:
     - spec.jobTemplate.spec.template.spec.containers.[name=run].env.[name=GPU_BATCH_IMAGE].value
+- source:
+    kind: CronJob
+    name: cad-replay
+    fieldPath: spec.jobTemplate.spec.template.spec.containers.[name=run].image
+  targets:
+  - select:
+      kind: CronJob
+      name: cad-replay
+    fieldPaths:
+    - spec.jobTemplate.spec.template.spec.containers.[name=run].env.[name=GPU_BATCH_IMAGE].value
+- source:
+    kind: CronJob
+    name: cad-replay
+    fieldPath: spec.jobTemplate.spec.template.spec.initContainers.[name=freecad].image
+  targets:
+  - select:
+      kind: CronJob
+      name: cad-replay
+    fieldPaths:
+    - spec.jobTemplate.spec.template.spec.initContainers.[name=freecad].env.[name=GPU_BATCH_IMAGE].value
