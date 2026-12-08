@@ -11,11 +11,11 @@ resources:
 # bump reaches the next Job with nothing else to update.
 images:
 - name: harbor.sirddail.net/ai/gpu-batch-blender
-  newTag: 0.0.43
+  newTag: 0.0.44
 - name: harbor.sirddail.net/ai/gpu-batch-freecad
-  newTag: 0.0.43
+  newTag: 0.0.44
 - name: harbor.sirddail.net/ai/gpu-batch-orcaslicer
-  newTag: 0.0.43
+  newTag: 0.0.44
 
 # GPU_BATCH_IMAGE = the container image, tag included, so status.json (and the
 # chain report) names the image that ran. It has to be in the template: n8n's
