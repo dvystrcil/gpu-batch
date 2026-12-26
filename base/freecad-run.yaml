@@ -84,6 +84,9 @@ spec:
                   value: obico/obico-postgres-gpubatch
                 - name: GPU_BATCH_NOTIFY_URL
                   value: http://n8n.n8n-workflow.svc.cluster.local/webhook/gpu-batch-complete
+                # Who is calling: n8n checks this token (homelab#2767).
+                - name: GPU_BATCH_NOTIFY_TOKEN_FILE
+                  value: /var/run/secrets/n8n-gpu-batch-complete/token
                 - name: GPU_BATCH_DEADLINE_S
                   value: "3600"
                 # What status.json reports as "image". A pod cannot read its
@@ -109,6 +112,9 @@ spec:
               volumeMounts:
                 - name: work
                   mountPath: /work
+                - name: notify-token
+                  mountPath: /var/run/secrets/n8n-gpu-batch-complete
+                  readOnly: true
                 # FreeCAD writes its user config and temp files under $HOME and /tmp.
                 - name: scratch
                   mountPath: /tmp
@@ -116,6 +122,15 @@ spec:
             - name: work
               persistentVolumeClaim:
                 claimName: gpu-batch-work
+            # A ServiceAccount token that only n8n's completion webhook accepts:
+            # its audience is not the API server's. The kubelet renews it.
+            - name: notify-token
+              projected:
+                sources:
+                  - serviceAccountToken:
+                      audience: n8n-gpu-batch-complete
+                      expirationSeconds: 600
+                      path: token
             - name: scratch
               emptyDir:
                 sizeLimit: 4Gi
