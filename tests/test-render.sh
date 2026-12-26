@@ -71,6 +71,27 @@ common freecad-sweep
 common freecad-run
 common cad-replay
 
+# Each runner proves to n8n who it is with a projected ServiceAccount token
+# (homelab#2767): only for n8n's audience, 10 minutes, at the path the env names.
+notify_token() {
+  local t=$1 cj c vol; cj=$(cron "$1"); shift
+  vol=$(sed -n '/^          volumes:$/,$p' <<<"$cj" | grep -A8 'name: notify-token' || true)
+  [ -n "$vol" ] || vol=$(sed -n '/^          volumes:$/,$p' <<<"$cj" | grep -B8 'name: notify-token' || true)
+  grep -q 'audience: n8n-gpu-batch-complete$' <<<"$vol" || fail "$t: the notify-token volume must have the audience n8n-gpu-batch-complete"
+  grep -q 'expirationSeconds: 600$' <<<"$vol" || fail "$t: the notify token must expire in 600 s"
+  for c in "$@"; do
+    c=$(ctr "$cj" "$c")
+    grep -A1 'name: GPU_BATCH_NOTIFY_TOKEN_FILE$' <<<"$c" | grep -q 'value: /var/run/secrets/n8n-gpu-batch-complete/token$' \
+      || fail "$t: every runner needs GPU_BATCH_NOTIFY_TOKEN_FILE"
+    grep -A2 'mountPath: /var/run/secrets/n8n-gpu-batch-complete$' <<<"$c" | grep -q 'name: notify-token$' \
+      || fail "$t: every runner must mount notify-token where GPU_BATCH_NOTIFY_TOKEN_FILE points"
+  done
+}
+notify_token blender-render run
+notify_token freecad-sweep run
+notify_token freecad-run run
+notify_token cad-replay run freecad
+
 # The runner records its image in status.json from GPU_BATCH_IMAGE, and a pod
 # cannot read its own image (the Downward API has no image fieldRef). n8n's
 # "Create Job from CronJob" copies the jobTemplate as-is, so the value must be

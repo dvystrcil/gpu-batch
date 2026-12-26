@@ -12,7 +12,8 @@
 #   - list events       the scheduler's / kubelet's message (FailedScheduling,
 #                       Evicted, Preempted); events last 1 h
 # No delete or patch on Jobs, no create, no secrets, no pods/log. The notices
-# go to n8n's in-cluster gpu-batch-complete webhook, which needs no credential.
+# go to n8n's in-cluster gpu-batch-complete webhook, with a projected
+# ServiceAccount token that names the caller (homelab#2767).
 # What it writes is <job dir>/watchdog.json on the work share (the PVC), not
 # anything in the API.
 apiVersion: v1
